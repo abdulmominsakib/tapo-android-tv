@@ -270,7 +270,8 @@ Flutter UI.
   C200 and C202 models: sign-in
   with MFA, live previews, multi-view, pan and tilt, and privacy mode. Reports
   for other models are welcome (model, firmware and what works).
-- Video only, no audio or two-way talk yet.
+- Sound plays in the full-screen live view (tested with G.711 on a C211);
+  previews and grids stay silent. No two-way talk yet.
 - No recordings, snapshots or motion notifications yet.
 - Cameras that send encrypted video aren't supported yet; the app says so
   when it meets one.

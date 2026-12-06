@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.TextureView
 import android.view.View
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -19,8 +21,12 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.common.util.TimestampAdjuster
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
@@ -44,7 +50,9 @@ class LiveVideoViewFactory(private val channel: MethodChannel) :
         val url = params?.get("url") as? String
             ?: throw IllegalArgumentException("url is required")
         val snapshot = (params["snapshot"] as? String)?.let(::File)
-        return LiveVideoView(context, url, snapshot) { event ->
+        // Sound only in the full-screen live view; previews and grids stay silent.
+        val audio = params["audio"] as? Boolean ?: false
+        return LiveVideoView(context, url, snapshot, audio) { event ->
             channel.invokeMethod("event", event + ("id" to viewId))
         }
     }
@@ -57,6 +65,7 @@ private class LiveVideoView(
     context: Context,
     url: String,
     private val snapshotFile: File?,
+    private val audio: Boolean,
     private val emit: (Map<String, Any?>) -> Unit,
 ) : PlatformView {
     private val handler = Handler(Looper.getMainLooper())
@@ -122,11 +131,22 @@ private class LiveVideoView(
             .setBufferDurationsMs(500, 4000, 250, 500)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        val extractors = DefaultExtractorsFactory()
-            .setTsExtractorFlags(
-                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        // The relay always sends MPEG-TS. A custom payload reader factory adds
+        // Tapo's G.711 audio (see TapoAudio.kt), which ExoPlayer drops.
+        val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        val extractors = ExtractorsFactory {
+            arrayOf<Extractor>(
+                TsExtractor(
+                    TsExtractor.MODE_SINGLE_PMT,
+                    TsExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA,
+                    SubtitleParser.Factory.UNSUPPORTED,
+                    TimestampAdjuster(0),
+                    TapoTsPayloadReaderFactory(tsFlags),
+                    TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES,
+                )
             )
+        }
         val dataSource = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(30_000)
@@ -136,7 +156,24 @@ private class LiveVideoView(
         player = ExoPlayer.Builder(context, renderersFactory(context))
             .setLoadControl(loadControl)
             .build()
-        player.volume = 0f
+        if (audio) {
+            // Media usage + audio focus: the TV's volume keys work, and other
+            // apps' sound pauses while watching.
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            player.volume = 1f
+        } else {
+            // Don't even decode audio for silent previews.
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
+            player.volume = 0f
+        }
         player.setVideoTextureView(textureView)
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
