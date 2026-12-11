@@ -6,8 +6,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.TextureView
 import android.view.View
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -15,13 +17,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.TimestampAdjuster
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.common.util.TimestampAdjuster
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.SubtitleParser
@@ -61,6 +64,7 @@ class LiveVideoViewFactory(private val channel: MethodChannel) :
 /** Writes snapshots off the main thread, one at a time. */
 private val snapshotWriter = Executors.newSingleThreadExecutor()
 
+@OptIn(UnstableApi::class)
 private class LiveVideoView(
     context: Context,
     url: String,
@@ -76,6 +80,11 @@ private class LiveVideoView(
     }
     private val player: ExoPlayer
     private var released = false
+    @Volatile
+    private var lastFrameAtMs = 0L
+    private var firstFrameSeen = false
+    private var stallReported = false
+    private val stallMs = 8_000L
 
     /**
      * Saves a small JPEG of the current frame so the app can show the last
@@ -105,13 +114,19 @@ private class LiveVideoView(
     private var speedUp = false
 
     /**
-     * The relay is a live stream exposed as an unbounded progressive file,
-     * so ExoPlayer cannot seek to the live edge. Instead, play slightly
-     * faster while more than ~1.5 s is buffered to drain accumulated delay.
+     * Watches for frozen frames (e.g. decoder/renderer stalls while the relay
+     * connection stays open) and keeps live playback near the live edge by
+     * playing slightly faster while more than ~1.5 s is buffered.
      */
-    private val latencyWatch: Runnable = object : Runnable {
+    private val monitor: Runnable = object : Runnable {
         override fun run() {
             if (released) return
+            val now = SystemClock.elapsedRealtime()
+            if (firstFrameSeen && player.playWhenReady && !stallReported && now - lastFrameAtMs > stallMs) {
+                stallReported = true
+                emit(mapOf("state" to "error", "message" to "The video stopped updating"))
+                return
+            }
             val ahead = player.bufferedPosition - player.currentPosition
             if (!speedUp && ahead > 1500) {
                 speedUp = true
@@ -175,6 +190,9 @@ private class LiveVideoView(
             player.volume = 0f
         }
         player.setVideoTextureView(textureView)
+        player.setVideoFrameMetadataListener { _, _, _, _ ->
+            lastFrameAtMs = SystemClock.elapsedRealtime()
+        }
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
@@ -197,6 +215,8 @@ private class LiveVideoView(
             }
 
             override fun onRenderedFirstFrame() {
+                firstFrameSeen = true
+                lastFrameAtMs = SystemClock.elapsedRealtime()
                 emit(mapOf("state" to "firstFrame"))
                 handler.removeCallbacks(snapshotTask)
                 handler.postDelayed(snapshotTask, 1500)
@@ -209,7 +229,7 @@ private class LiveVideoView(
         player.setMediaSource(source)
         player.playWhenReady = true
         player.prepare()
-        handler.postDelayed(latencyWatch, 1000)
+        handler.postDelayed(monitor, 1000)
     }
 
     override fun getView(): View = textureView
@@ -237,7 +257,7 @@ private class LiveVideoView(
     override fun dispose() {
         if (released) return
         released = true
-        handler.removeCallbacks(latencyWatch)
+        handler.removeCallbacks(monitor)
         handler.removeCallbacks(snapshotTask)
         player.release()
     }

@@ -665,6 +665,15 @@ Stream<Uint8List> parseRelayResponse(Stream<Uint8List> source) async* {
       }
       final length = int.tryParse(partHeaders['content-length'] ?? '0') ?? 0;
       if (length <= 0) continue;
+      final contentType = (partHeaders['content-type'] ?? '').toLowerCase();
+      if (contentType.contains('application/json')) {
+        if (length > 65536) throw TapoException('Malformed video relay data');
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in reader.readExact(length)) {
+          builder.add(chunk);
+        }
+        continue;
+      }
       yield* reader.readExact(length);
     }
   } finally {
