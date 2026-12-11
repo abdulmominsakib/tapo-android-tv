@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'theme.dart';
 import 'tv.dart';
 
-enum GuideSection { basics, home, multiview, live }
+enum GuideSection { basics, home, multiview, live, recordings }
 
 enum _RemoteKey { up, down, left, right, ok, back, home, menu, chUp, chDown, digits }
 
@@ -68,11 +68,29 @@ final Map<GuideSection, (String, IconData, List<_Row>)> _sections = {
           'With the controls hidden, arrows move the camera. Hold to keep moving.', _dpad),
       _Row([const KeyCap('OK', large: true)], 'Show controls',
           'Privacy, step size, reconnect and previous/next camera.', {_RemoteKey.ok}),
+      _Row([const KeyCap('OK', large: true)], 'Recordings',
+          'OK → Recordings: SD card playback.', {_RemoteKey.ok}),
       _Row([const KeyCap('CH +', large: true), const SizedBox(width: 6), const KeyCap('CH −', large: true)],
           'Switch camera', 'Channel keys, previous/next track keys or 1–9. Without pan & tilt, left/right also switch.',
           {_RemoteKey.chUp, _RemoteKey.chDown}),
       _Row([const KeyCap('', icon: Icons.arrow_back_rounded, large: true)], 'Back',
           'First hides the controls, then returns to where you came from.', {_RemoteKey.back}),
+    ],
+  ),
+  GuideSection.recordings: (
+    'Recordings',
+    Icons.video_library_rounded,
+    [
+      _Row([const KeyCap('', icon: Icons.swap_horiz_rounded, large: true)], 'Jump 30 s',
+          'Left and right skip back or forward 30 seconds.', {_RemoteKey.left, _RemoteKey.right}),
+      _Row([const KeyCap('CH +', large: true), const SizedBox(width: 6), const KeyCap('CH −', large: true)],
+          'Switch clip', 'Channel or previous/next track keys jump between clips.', {_RemoteKey.chUp, _RemoteKey.chDown}),
+      _Row([const KeyCap('OK', large: true)], 'Controls',
+          'Opens pause/play, 30 s skip and previous/next clip buttons.', {_RemoteKey.ok}),
+      _Row([const KeyCap('', icon: Icons.play_arrow_rounded, large: true)], 'Play / Pause',
+          'Media Play/Pause pauses or resumes playback.', const {}),
+      _Row([const KeyCap('', icon: Icons.arrow_back_rounded, large: true)], 'Back',
+          'First hides the controls, then returns to the clip list.', {_RemoteKey.back}),
     ],
   ),
 };

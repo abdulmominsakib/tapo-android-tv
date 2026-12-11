@@ -52,10 +52,13 @@ class LiveVideoViewFactory(private val channel: MethodChannel) :
         val params = args as? Map<*, *>
         val url = params?.get("url") as? String
             ?: throw IllegalArgumentException("url is required")
-        val snapshot = (params["snapshot"] as? String)?.let(::File)
-        // Sound only in the full-screen live view; previews and grids stay silent.
-        val audio = params["audio"] as? Boolean ?: false
-        return LiveVideoView(context, url, snapshot, audio) { event ->
+        val mode = params["mode"] as? String ?: "live"
+        val isRecording = mode == "recording"
+        // Never overwrite live thumbnails with SD card playback frames.
+        val snapshot = if (isRecording) null else (params["snapshot"] as? String)?.let(::File)
+        // Sound in the full-screen live view and in recording playback; previews stay silent.
+        val audio = isRecording || (params["audio"] as? Boolean ?: false)
+        return LiveVideoView(context, url, snapshot, audio, isRecording) { event ->
             channel.invokeMethod("event", event + ("id" to viewId))
         }
     }
@@ -70,6 +73,7 @@ private class LiveVideoView(
     url: String,
     private val snapshotFile: File?,
     private val audio: Boolean,
+    private val isRecording: Boolean,
     private val emit: (Map<String, Any?>) -> Unit,
 ) : PlatformView {
     private val handler = Handler(Looper.getMainLooper())
@@ -84,7 +88,8 @@ private class LiveVideoView(
     private var lastFrameAtMs = 0L
     private var firstFrameSeen = false
     private var stallReported = false
-    private val stallMs = 8_000L
+    private val stallMs = if (isRecording) 15_000L else 8_000L
+    private var lastPosEmitMs = 0L
 
     /**
      * Saves a small JPEG of the current frame so the app can show the last
@@ -127,29 +132,42 @@ private class LiveVideoView(
                 emit(mapOf("state" to "error", "message" to "The video stopped updating"))
                 return
             }
-            val ahead = player.bufferedPosition - player.currentPosition
-            if (!speedUp && ahead > 1500) {
-                speedUp = true
-                player.playbackParameters = PlaybackParameters(1.25f)
-            } else if (speedUp && ahead < 600) {
-                speedUp = false
-                player.playbackParameters = PlaybackParameters(1f)
+            if (isRecording) {
+                if (firstFrameSeen && now - lastPosEmitMs >= 1_000L) {
+                    lastPosEmitMs = now
+                    emit(mapOf("state" to "position", "ms" to player.currentPosition))
+                }
+            } else {
+                val ahead = player.bufferedPosition - player.currentPosition
+                if (!speedUp && ahead > 1500) {
+                    speedUp = true
+                    player.playbackParameters = PlaybackParameters(1.25f)
+                } else if (speedUp && ahead < 600) {
+                    speedUp = false
+                    player.playbackParameters = PlaybackParameters(1f)
+                }
             }
             handler.postDelayed(this, 500)
         }
     }
 
     init {
-        // A camera preview should start as soon as one GOP is available and
-        // never accumulate seconds of delay, so keep the buffers small.
+        // Live previews keep small buffers for low latency; SD recordings
+        // buffer more ahead for smooth playback at 1.0x speed.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(500, 4000, 250, 500)
+            .setBufferDurationsMs(
+                if (isRecording) 2000 else 500,
+                if (isRecording) 15000 else 4000,
+                if (isRecording) 1000 else 250,
+                if (isRecording) 2000 else 500,
+            )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         // The relay always sends MPEG-TS. A custom payload reader factory adds
         // Tapo's G.711 audio (see TapoAudio.kt), which ExoPlayer drops.
         val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
             DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        val audioSampleRate = if (isRecording) 16000 else 8000
         val extractors = ExtractorsFactory {
             arrayOf<Extractor>(
                 TsExtractor(
@@ -157,7 +175,7 @@ private class LiveVideoView(
                     TsExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA,
                     SubtitleParser.Factory.UNSUPPORTED,
                     TimestampAdjuster(0),
-                    TapoTsPayloadReaderFactory(tsFlags),
+                    TapoTsPayloadReaderFactory(tsFlags, audioSampleRate),
                     TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES,
                 )
             )
@@ -198,7 +216,10 @@ private class LiveVideoView(
                 when (state) {
                     Player.STATE_BUFFERING -> emit(mapOf("state" to "buffering"))
                     Player.STATE_READY -> emit(mapOf("state" to "playing"))
-                    Player.STATE_ENDED -> emit(mapOf("state" to "error", "message" to "Stream ended"))
+                    Player.STATE_ENDED -> emit(
+                        if (isRecording) mapOf("state" to "ended")
+                        else mapOf("state" to "error", "message" to "Stream ended")
+                    )
                     else -> {}
                 }
             }
@@ -218,8 +239,10 @@ private class LiveVideoView(
                 firstFrameSeen = true
                 lastFrameAtMs = SystemClock.elapsedRealtime()
                 emit(mapOf("state" to "firstFrame"))
-                handler.removeCallbacks(snapshotTask)
-                handler.postDelayed(snapshotTask, 1500)
+                if (snapshotFile != null) {
+                    handler.removeCallbacks(snapshotTask)
+                    handler.postDelayed(snapshotTask, 1500)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {

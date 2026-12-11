@@ -6,13 +6,15 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:topo_tv/api/tapo_cloud.dart';
 
-Uint8List _part(List<int> payload, {String extra = ''}) => Uint8List.fromList([
+Uint8List _part(List<int> payload, {String contentType = 'video/mp2t', String extra = ''}) => Uint8List.fromList([
       ...ascii.encode('----device-stream-boundary--\r\n'
-          'Content-Type: video/mp2t\r\n$extra'
+          'Content-Type: $contentType\r\n$extra'
           'Content-Length: ${payload.length}\r\n\r\n'),
       ...payload,
       ...ascii.encode('\r\n'),
     ]);
+
+Uint8List _jsonPart(String json) => _part(utf8.encode(json), contentType: 'application/json');
 
 /// Splits [data] into random-sized chunks, like TLS records would.
 Stream<Uint8List> _chunked(List<int> data, int seed) async* {
@@ -59,5 +61,56 @@ void main() {
       parseRelayResponse(_chunked(wire, 0)).toList(),
       throwsA(predicate((e) => e is TapoException && e.message.contains('encrypted'))),
     );
+  });
+
+  test('skips JSON control parts between video parts', () async {
+    final wire = [
+      ...head,
+      ..._part([1, 2, 3]),
+      ..._jsonPart('{"type":"response","error_code":0}'),
+      ..._part([4, 5, 6]),
+      ..._jsonPart('{"type":"notification","params":{"event_type":"playback_done"}}'),
+    ];
+    final out = <int>[];
+    await parseRelayResponse(_chunked(wire, 3)).forEach(out.addAll);
+    expect(out, [1, 2, 3, 4, 5, 6]);
+  });
+
+  test('throws when a JSON part carries a non-zero error_code', () async {
+    final wire = [
+      ...head,
+      ..._jsonPart('{"type":"response","error_code":-1}'),
+    ];
+    expect(
+      parseRelayResponse(_chunked(wire, 0)).toList(),
+      throwsA(isA<TapoException>()),
+    );
+  });
+
+  test('ends normally on idle after media when endOnIdle is set', () async {
+    final controller = StreamController<Uint8List>();
+    controller.add(Uint8List.fromList([...head, ..._part([10, 20, 30])]));
+    final out = <int>[];
+    await parseRelayResponse(
+      controller.stream,
+      endOnIdle: const Duration(milliseconds: 100),
+      readTimeout: const Duration(seconds: 5),
+    ).forEach(out.addAll);
+    expect(out, [10, 20, 30]);
+    await controller.close();
+  });
+
+  test('throws on idle before any media arrives', () async {
+    final controller = StreamController<Uint8List>();
+    controller.add(Uint8List.fromList(head));
+    await expectLater(
+      parseRelayResponse(
+        controller.stream,
+        endOnIdle: const Duration(milliseconds: 100),
+        readTimeout: const Duration(milliseconds: 100),
+      ).toList(),
+      throwsA(isA<TapoException>()),
+    );
+    await controller.close();
   });
 }

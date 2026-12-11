@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'tapo_cloud.dart';
 
@@ -19,7 +20,9 @@ class RelayBridge {
 
   /// Last relay failure per device id, shown when the player reports an error.
   final Map<String, String> lastErrors = {};
+  final Map<String, Future<void>> _playbackDone = {};
   final String _key = List.generate(24, (_) => Random.secure().nextInt(36).toRadixString(36)).join();
+  static final _spanPattern = RegExp(r'^(\d{1,12})-(\d{1,12})\.ts$');
 
   Future<void> start() async {
     if (_server != null) return;
@@ -31,6 +34,12 @@ class RelayBridge {
   String urlFor(String deviceId) {
     final port = _server?.port ?? 0;
     return 'http://127.0.0.1:$port/camera/${Uri.encodeComponent(deviceId)}.ts'
+        '?k=$_key&n=${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  String recordingUrlFor(String deviceId, int start, int end) {
+    final port = _server?.port ?? 0;
+    return 'http://127.0.0.1:$port/recording/${Uri.encodeComponent(deviceId)}/$start-$end.ts'
         '?k=$_key&n=${DateTime.now().microsecondsSinceEpoch}';
   }
 
@@ -46,25 +55,84 @@ class RelayBridge {
   Future<void> _handle(HttpRequest request) async {
     final response = request.response;
     final segments = request.uri.pathSegments;
-    if (!_sameKey(request.uri.queryParameters['k']) ||
-        segments.length != 2 ||
-        segments[0] != 'camera' ||
-        !segments[1].endsWith('.ts')) {
+    if (!_sameKey(request.uri.queryParameters['k'])) {
       response.statusCode = HttpStatus.notFound;
       await response.close();
       return;
     }
-    final deviceId = segments[1].substring(0, segments[1].length - 3);
-    final target = _resolve(deviceId);
-    if (target == null) {
-      response.statusCode = HttpStatus.notFound;
-      await response.close();
+
+    if (segments.length == 2 && segments[0] == 'camera' && segments[1].endsWith('.ts')) {
+      final deviceId = segments[1].substring(0, segments[1].length - 3);
+      final target = _resolve(deviceId);
+      if (target == null) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      final (client, baseUrl, device) = target;
+      await _serveStream(
+        response,
+        deviceId,
+        () => client.openVideoStream(baseUrl, device),
+      );
       return;
     }
-    final (client, baseUrl, device) = target;
+
+    if (segments.length == 3 && segments[0] == 'recording') {
+      final match = _spanPattern.firstMatch(segments[2]);
+      if (match == null) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      final start = int.tryParse(match.group(1)!);
+      final end = int.tryParse(match.group(2)!);
+      if (start == null || end == null || end <= start || end - start > 86400) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      final deviceId = segments[1];
+      final target = _resolve(deviceId);
+      if (target == null) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      final (client, baseUrl, device) = target;
+      final prev = _playbackDone[deviceId];
+      final done = Completer<void>();
+      _playbackDone[deviceId] = done.future;
+      try {
+        if (prev != null) {
+          await prev.timeout(const Duration(seconds: 3), onTimeout: () {});
+        }
+        await _serveStream(
+          response,
+          deviceId,
+          () => client.openPlaybackStream(baseUrl, device, start, end),
+        );
+      } finally {
+        if (identical(_playbackDone[deviceId], done.future)) {
+          _playbackDone.remove(deviceId);
+        }
+        if (!done.isCompleted) done.complete();
+      }
+      return;
+    }
+
+    response.statusCode = HttpStatus.notFound;
+    await response.close();
+  }
+
+  Future<void> _serveStream(
+    HttpResponse response,
+    String deviceId,
+    Stream<Uint8List> Function() open,
+  ) async {
     // Wait for the first video bytes before answering, so a relay failure
     // becomes an HTTP error with a readable reason instead of an empty file.
-    final video = StreamIterator(client.openVideoStream(baseUrl, device));
+    final video = StreamIterator(open());
     try {
       if (!await video.moveNext()) throw TapoException('Camera sent no video');
     } catch (e) {

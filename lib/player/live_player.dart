@@ -26,12 +26,22 @@ class _PlayerEvents {
 
 /// The native ExoPlayer view, embedded with hybrid composition. One view is
 /// one stream session: a new key means a new connection.
-class _NativeVideo extends StatelessWidget {
-  const _NativeVideo({super.key, required this.url, required this.snapshotPath, required this.onEvent, this.audio = false});
+class NativeVideo extends StatelessWidget {
+  const NativeVideo({
+    super.key,
+    required this.url,
+    required this.snapshotPath,
+    required this.onEvent,
+    this.audio = false,
+    this.mode = 'live',
+  });
   final String url;
 
-  /// Play the camera's sound (full-screen live view only).
+  /// Play the camera's sound (full-screen live view and recordings).
   final bool audio;
+
+  /// `'live'` for low-latency live streams, `'recording'` for SD playback.
+  final String mode;
   final String? snapshotPath;
   final void Function(Map<String, dynamic>) onEvent;
 
@@ -54,7 +64,12 @@ class _NativeVideo extends StatelessWidget {
             id: params.id,
             viewType: _viewType,
             layoutDirection: TextDirection.ltr,
-            creationParams: {'url': url, 'snapshot': snapshotPath, 'audio': audio},
+            creationParams: {
+              'url': url,
+              'snapshot': snapshotPath,
+              'audio': audio,
+              'mode': mode,
+            },
             creationParamsCodec: const StandardMessageCodec(),
           )
             ..addOnPlatformViewCreatedListener(params.onPlatformViewCreated)
@@ -259,13 +274,14 @@ class LiveVideoState extends State<LiveVideo> {
             Center(
               child: AspectRatio(
                 aspectRatio: _aspect,
-                child: _NativeVideo(
+                child: NativeVideo(
                   key: ValueKey(session),
                   url: widget.app.streamUrl(widget.camera),
                   snapshotPath: Snapshots.instance.pathFor(widget.camera.deviceId),
                   onEvent: _onEvent,
                   // Not queued = the full-screen live view: the only one with sound.
                   audio: !widget.queued,
+                  mode: 'live',
                 ),
               ),
             ),

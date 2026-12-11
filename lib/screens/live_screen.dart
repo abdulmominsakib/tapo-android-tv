@@ -11,6 +11,7 @@ import '../ui/guide.dart';
 import '../ui/theme.dart';
 import '../ui/tv.dart';
 import 'home_screen.dart' show digitIndex;
+import 'recordings_screen.dart';
 
 final _nextKeys = {
   LogicalKeyboardKey.channelUp,
@@ -279,7 +280,7 @@ class _LiveScreenState extends State<LiveScreen> {
             children: [
               if (privacy)
                 _PrivacyCover(busy: _privacyBusy, onTurnOff: _togglePrivacy)
-              else if (app.foreground)
+              else if (app.foreground && TickerMode.valuesOf(context).enabled)
                 LiveVideo(
                   key: ValueKey('live-${camera.deviceId}-$_reconnects'),
                   app: app,
@@ -335,6 +336,7 @@ class _LiveScreenState extends State<LiveScreen> {
                           const steps = [5, 10, 20];
                           app.setPtzStep(steps[(steps.indexOf(app.ptzStep) + 1) % steps.length]);
                         },
+                        onRecordings: () => openRecordings(context, camera),
                         onReconnect: _reconnect,
                         onGuide: () => showRemoteGuide(context, section: GuideSection.live),
                         onHide: _hideHud,
@@ -437,6 +439,7 @@ class _Controls extends StatelessWidget {
     required this.onNext,
     required this.onPrivacy,
     required this.onStep,
+    required this.onRecordings,
     required this.onReconnect,
     required this.onGuide,
     required this.onHide,
@@ -448,7 +451,7 @@ class _Controls extends StatelessWidget {
   final bool privacyBusy;
   final int step;
   final bool canPtz;
-  final VoidCallback onPrev, onNext, onPrivacy, onStep, onReconnect, onGuide, onHide;
+  final VoidCallback onPrev, onNext, onPrivacy, onStep, onRecordings, onReconnect, onGuide, onHide;
 
   @override
   Widget build(BuildContext context) {
@@ -489,6 +492,8 @@ class _Controls extends StatelessWidget {
                   TvButton(label: 'Pan & tilt', icon: Icons.open_with_rounded, onMedia: true, onPressed: onHide),
                   const SizedBox(width: 10),
                 ],
+                TvButton(label: 'Recordings', icon: Icons.video_library_rounded, onMedia: true, onPressed: onRecordings),
+                const SizedBox(width: 10),
                 TvButton(label: 'Reconnect', icon: Icons.refresh_rounded, onMedia: true, onPressed: onReconnect),
                 const SizedBox(width: 10),
                 TvButton(label: '', icon: Icons.help_outline_rounded, onMedia: true, onPressed: onGuide),

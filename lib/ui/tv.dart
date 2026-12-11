@@ -389,6 +389,7 @@ class TvTile extends StatelessWidget {
     this.icon,
     this.trailing,
     this.onSelect,
+    this.onFocusChange,
     this.autofocus = false,
     this.focusNode,
     this.danger = false,
@@ -400,6 +401,7 @@ class TvTile extends StatelessWidget {
   final IconData? icon;
   final Widget? trailing;
   final VoidCallback? onSelect;
+  final ValueChanged<bool>? onFocusChange;
   final bool autofocus;
   final FocusNode? focusNode;
   final bool danger;
@@ -416,6 +418,7 @@ class TvTile extends StatelessWidget {
         autofocus: autofocus,
         focusNode: focusNode,
         onSelect: onSelect,
+        onFocusChange: onFocusChange,
         selected: selected,
         padding: const EdgeInsets.symmetric(horizontal: TopoSpace.xl, vertical: TopoSpace.md),
         child: (focused) => ConstrainedBox(

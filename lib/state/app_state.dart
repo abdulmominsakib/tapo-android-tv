@@ -183,6 +183,11 @@ class AppState extends ChangeNotifier {
   String streamUrl(Camera camera) =>
       demo && _demoStream.isNotEmpty ? '$_demoStream?cam=${Uri.encodeComponent(camera.deviceId)}' : relay.urlFor(camera.deviceId);
 
+  String recordingUrl(Camera camera, int start, int end) =>
+      demo && _demoStream.isNotEmpty
+          ? '$_demoStream?cam=${Uri.encodeComponent(camera.deviceId)}&start=$start&end=$end'
+          : relay.recordingUrlFor(camera.deviceId, start, end);
+
   // ---------------------------------------------------------------- Auth --
 
   /// Returns true when a verification step is needed.
@@ -372,6 +377,56 @@ class AppState extends ChangeNotifier {
     final client = _client;
     if (client == null) return;
     await client.moveMotor(_baseUrl, camera.deviceId, x, y);
+  }
+
+  Future<RecordingDays> recordingDays(Camera camera, {int days = 31}) async {
+    if (demo) {
+      final now = DateTime.now().toUtc();
+      final dates = [
+        for (var i = 0; i < 4; i++)
+          () {
+            final d = now.subtract(Duration(days: i));
+            return '${d.year.toString().padLeft(4, '0')}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+          }(),
+      ];
+      return RecordingDays(
+        timezone: 'UTC+00:00',
+        utcOffset: Duration.zero,
+        sdAvailable: true,
+        dates: dates,
+      );
+    }
+    final client = _client;
+    if (client == null) throw TapoException('Sign in again');
+    try {
+      return await client.recordingDays(_baseUrl, camera.deviceId, days: days);
+    } catch (e) {
+      _handleAuthFailure(e);
+      rethrow;
+    }
+  }
+
+  Future<List<RecordingClip>> recordingsForDay(Camera camera, String date) async {
+    if (demo) {
+      final year = int.parse(date.substring(0, 4));
+      final month = int.parse(date.substring(4, 6));
+      final day = int.parse(date.substring(6, 8));
+      final midnight = DateTime.utc(year, month, day).millisecondsSinceEpoch ~/ 1000;
+      return [
+        RecordingClip(start: midnight + 8 * 3600 + 15 * 60, end: midnight + 8 * 3600 + 17 * 60, type: 2),
+        RecordingClip(start: midnight + 12 * 3600 + 5 * 60, end: midnight + 12 * 3600 + 7 * 60, type: 2),
+        RecordingClip(start: midnight + 14 * 3600, end: midnight + 14 * 3600 + 30 * 60, type: 1),
+        RecordingClip(start: midnight + 19 * 3600 + 40 * 60, end: midnight + 19 * 3600 + 42 * 60, type: 2),
+      ];
+    }
+    final client = _client;
+    if (client == null) throw TapoException('Sign in again');
+    try {
+      return await client.recordingsForDay(_baseUrl, camera.deviceId, date);
+    } catch (e) {
+      _handleAuthFailure(e);
+      rethrow;
+    }
   }
 
   void setForeground(bool value) {

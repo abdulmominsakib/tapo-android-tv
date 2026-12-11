@@ -114,6 +114,98 @@ class RelayInfo {
   final String? elbCookie;
 }
 
+class RecordingDays {
+  const RecordingDays({
+    required this.timezone,
+    required this.utcOffset,
+    required this.sdAvailable,
+    required this.dates,
+  });
+  final String timezone;
+  final Duration utcOffset;
+  final bool sdAvailable;
+
+  /// Camera-local calendar days (`YYYYMMDD`), sorted newest first.
+  final List<String> dates;
+}
+
+class RecordingClip {
+  const RecordingClip({
+    required this.start,
+    required this.end,
+    required this.type,
+  });
+  final int start;
+  final int end;
+
+  /// `1` = continuous, otherwise motion/event.
+  final int type;
+  int get duration => end - start;
+}
+
+int? _parseInt(Object? value) {
+  if (value is int) return value;
+  if (value == null) return null;
+  return int.tryParse('$value');
+}
+
+/// Parses Tapo's timezone string (e.g. `UTC+05:30`, `UTC-08:00`) into an offset.
+Duration parseUtcOffset(String? tz) {
+  if (tz == null || tz.isEmpty) return Duration.zero;
+  final m = RegExp(r'UTC\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?', caseSensitive: false).firstMatch(tz);
+  if (m == null) return Duration.zero;
+  final sign = m.group(1) == '+' ? 1 : -1;
+  final hours = int.parse(m.group(2)!);
+  final minutes = int.parse(m.group(3) ?? '0');
+  return Duration(hours: hours * sign, minutes: minutes * sign);
+}
+
+/// Parses `searchDateWithVideo` result into unique `YYYYMMDD` dates, newest first.
+List<String> parseRecordingDates(Map<String, dynamic> result) {
+  final playback = result['playback'];
+  final searchResults = playback is Map ? playback['search_results'] : null;
+  if (searchResults is! List) return const [];
+  final dates = <String>{};
+  for (final item in searchResults) {
+    if (item is! Map) continue;
+    for (final value in item.values) {
+      if (value is Map && value['date'] != null) {
+        final d = '${value['date']}'.trim();
+        if (d.isNotEmpty) dates.add(d);
+      }
+    }
+  }
+  final sorted = dates.toList()..sort((a, b) => b.compareTo(a));
+  return sorted;
+}
+
+/// Parses `searchVideoOfDay` result into sorted [RecordingClip] entries.
+List<RecordingClip> parseRecordingClips(Map<String, dynamic> result) {
+  final playback = result['playback'];
+  final searchResults = playback is Map ? playback['search_video_results'] : null;
+  if (searchResults is! List) return const [];
+  final clips = <RecordingClip>[];
+  for (final item in searchResults) {
+    if (item is! Map) continue;
+    for (final value in item.values) {
+      if (value is! Map) continue;
+      final start = _parseInt(value['startTime']);
+      final end = _parseInt(value['endTime']);
+      if (start == null || end == null || end <= start) continue;
+      final type = _parseInt(value['vedio_type']) ?? 0;
+      clips.add(RecordingClip(start: start, end: end, type: type));
+    }
+  }
+  clips.sort((a, b) {
+    final byStart = a.start.compareTo(b.start);
+    return byStart != 0 ? byStart : a.end.compareTo(b.end);
+  });
+  return clips;
+}
+
+String _formatYmd(DateTime dt) =>
+    '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}';
+
 class TapoCloud {
   TapoCloud({required this.terminalUuid, required SecurityContext context})
       : _context = context,
@@ -137,6 +229,7 @@ class TapoCloud {
   String _cipcDiscoveryBase = '';
   String _iotAppServer = '';
   String _servicesSyncVersion = 'v2';
+  final Map<String, int> _playbackUserIds = {};
 
   void close() => _http.close(force: true);
 
@@ -537,24 +630,162 @@ class TapoCloud {
     _firstResponse(responses, 'motorMove');
   }
 
+  // ---------------------------------------------------------- Recordings --
+
+  Future<(String, Duration)> cameraTimezone(String baseUrl, String deviceId) async {
+    final responses = await servicesSync(baseUrl, deviceId, [
+      {
+        'method': 'getTimezone',
+        'params': {
+          'system': {'name': 'basic'},
+        },
+      },
+    ]);
+    final result = _firstResponse(responses, 'getTimezone')['result'];
+    final system = result is Map ? result['system'] : null;
+    final basic = system is Map ? system['basic'] : null;
+    final raw = basic is Map ? basic['timezone'] : null;
+    final name = raw != null && '$raw'.trim().isNotEmpty ? '$raw'.trim() : 'UTC+00:00';
+    return (name, parseUtcOffset(name));
+  }
+
+  Future<RecordingDays> recordingDays(String baseUrl, String deviceId, {int days = 31}) async {
+    final clampedDays = days.clamp(1, 31);
+    final (tzName, offset) = await cameraTimezone(baseUrl, deviceId);
+    final cameraNow = DateTime.now().toUtc().add(offset);
+    final startDate = _formatYmd(cameraNow.subtract(Duration(days: clampedDays)));
+    final endDate = _formatYmd(cameraNow);
+    final responses = await servicesSync(baseUrl, deviceId, [
+      {
+        'method': 'getSdCardStatus',
+        'params': {
+          'harddisk_manage': {
+            'table': ['hd_info'],
+          },
+        },
+      },
+      {
+        'method': 'searchDateWithVideo',
+        'params': {
+          'playback': {
+            'search_year_utility': {
+              'channel': [0],
+              'start_date': startDate,
+              'end_date': endDate,
+            },
+          },
+        },
+      },
+    ]);
+    if (responses.length < 2) {
+      throw TapoException('Incomplete SD recording response');
+    }
+    var sdAvailable = false;
+    if (responses[0] is Map && errorCode(responses[0]) == 0) {
+      final sdResult = (responses[0] as Map)['result'];
+      final hdManage = sdResult is Map ? sdResult['harddisk_manage'] : null;
+      if (hdManage is Map) {
+        sdAvailable = hdManage.isNotEmpty;
+      } else if (hdManage is List) {
+        sdAvailable = hdManage.isNotEmpty;
+      } else if (hdManage != null) {
+        sdAvailable = true;
+      }
+    }
+    final dateResult = _firstResponse([responses[1]], 'searchDateWithVideo')['result'];
+    final dateMap = dateResult is Map<String, dynamic>
+        ? dateResult
+        : dateResult is Map
+            ? Map<String, dynamic>.from(dateResult)
+            : const <String, dynamic>{};
+    return RecordingDays(
+      timezone: tzName,
+      utcOffset: offset,
+      sdAvailable: sdAvailable,
+      dates: parseRecordingDates(dateMap),
+    );
+  }
+
+  Future<int> playbackUserId(String baseUrl, String deviceId) async {
+    final cached = _playbackUserIds[deviceId];
+    if (cached != null) return cached;
+    final responses = await servicesSync(baseUrl, deviceId, [
+      {
+        'method': 'getUserID',
+        'params': {
+          'system': {'get_user_id': 'null'},
+        },
+      },
+    ]);
+    final result = _firstResponse(responses, 'getUserID')['result'];
+    final id = _parseInt(result is Map ? result['user_id'] : null);
+    if (id == null || id == 0) {
+      throw TapoException('Camera returned no playback user id');
+    }
+    _playbackUserIds[deviceId] = id;
+    return id;
+  }
+
+  Future<List<RecordingClip>> recordingsForDay(String baseUrl, String deviceId, String date) async {
+    if (!RegExp(r'^\d{8}$').hasMatch(date)) {
+      throw TapoException('Date must use YYYYMMDD format');
+    }
+    final userId = await playbackUserId(baseUrl, deviceId);
+    final responses = await servicesSync(baseUrl, deviceId, [
+      {
+        'method': 'searchVideoOfDay',
+        'params': {
+          'playback': {
+            'search_video_utility': {
+              'channel': 0,
+              'date': date,
+              'end_index': 999999999,
+              'id': userId,
+              'start_index': 0,
+            },
+          },
+        },
+      },
+    ]);
+    final result = _firstResponse(responses, 'searchVideoOfDay')['result'];
+    final map = result is Map<String, dynamic>
+        ? result
+        : result is Map
+            ? Map<String, dynamic>.from(result)
+            : const <String, dynamic>{};
+    return parseRecordingClips(map);
+  }
+
   // --------------------------------------------------------------- Relay --
 
-  Future<RelayInfo> requestRelay(String baseUrl, Map<String, dynamic> device) async {
+  Future<RelayInfo> requestRelay(
+    String baseUrl,
+    Map<String, dynamic> device, {
+    int streamType = 0,
+    String? trackId,
+  }) async {
     final deviceId = '${device['deviceId'] ?? ''}';
     if (deviceId.isEmpty) throw TapoException('Camera has no deviceId');
     await _ensureCipc(baseUrl);
     final playerId = randomUuid();
-    final response = await postCipc('/v2/relay/request', {
+    final payload = <String, dynamic>{
       'deviceId': deviceId,
       'dataTimeoutCount': 0,
       'cloudType': 2,
       'deviceType': device['deviceType'] ?? 'SMART.IPCAMERA',
       'playerId': playerId,
       'rootCaVer': '1',
-      'streamType': 0,
+      'streamType': streamType,
       'preConnection': 0,
       'resolution': 'HD',
-    }, playerId);
+    };
+    if (streamType == 1) {
+      if (trackId != null) payload['trackId'] = trackId;
+      payload['customParams'] = jsonEncode({
+        'audio_config': {'encode_type': 'G711ulaw', 'sample_rate': '16'},
+      });
+    }
+    final response = await postCipc('/v2/relay/request', payload, playerId);
     final info = resultOf(response);
     final code = errorCode(response);
     if (code != 0) {
@@ -634,47 +865,186 @@ class TapoCloud {
       socket.destroy();
     }
   }
+
+  static Uint8List _controlFrame(String json) {
+    final body = utf8.encode(json);
+    final head = ascii.encode(
+      '----client-stream-boundary--\r\n'
+      'Content-Type: application/json\r\n'
+      'X-Data-Window-Size: 40\r\n'
+      'Content-Length: ${body.length}\r\n\r\n',
+    );
+    return Uint8List.fromList([...head, ...body, 13, 10]);
+  }
+
+  /// Opens the playback relay for an SD card recording span and yields MPEG-TS bytes.
+  Stream<Uint8List> openPlaybackStream(
+    String baseUrl,
+    Map<String, dynamic> device,
+    int start,
+    int end,
+  ) async* {
+    final deviceId = '${device['deviceId'] ?? ''}';
+    if (deviceId.isEmpty) throw TapoException('Camera has no deviceId');
+    final userId = await playbackUserId(baseUrl, deviceId);
+    final trackId = 'topo-playback-$deviceId-$start';
+    final relay = await requestRelay(baseUrl, device, streamType: 1, trackId: trackId);
+    final headers = <String, String>{
+      'Host': relay.host,
+      'User-Agent': 'Client=$appName Android $appVersion/1.3',
+      'Accept': '*/*',
+      'Keep-Relay': '3600',
+      'Content-Type': 'multipart/mixed;boundary=--client-stream-boundary--',
+      'Content-Length': '9223372036854775807',
+      'X-token': relay.token,
+      'X-Client-Model': 'OnTapo',
+      'X-Client-UUID': relay.playerId,
+      'X-Track-Id': trackId,
+      'X-Redirect-Times': '0',
+      'X-Pull-Mode': '2',
+      'X-Compete': '1',
+      'X-Version': '2.0',
+      'X-Arrive-Latency': '200',
+      'Connection': 'Keep-alive',
+      if (relay.elbCookie != null && relay.elbCookie!.isNotEmpty) 'Cookie': relay.elbCookie!,
+    };
+    final request = StringBuffer('POST ${relay.path} HTTP/1.1\r\n');
+    headers.forEach((k, v) => request.write('$k: $v\r\n'));
+    request.write('\r\n');
+
+    final seq = 1000 + (start % 20000);
+    final playJson = jsonEncode({
+      'type': 'request',
+      'seq': seq,
+      'params': {
+        'playback': {
+          'client_id': userId,
+          'channels': [0, 1],
+          'scale': '1/1',
+          'start_time': '$start',
+          'end_time': '$end',
+          'event_type': [1, 2],
+        },
+        'method': 'get',
+      },
+    });
+
+    final SecureSocket socket;
+    try {
+      socket = await SecureSocket.connect(
+        relay.host,
+        relay.port,
+        context: _context,
+        timeout: const Duration(seconds: 15),
+      );
+    } on SocketException catch (e) {
+      throw TapoException('Could not reach the video relay: ${e.message}');
+    }
+    try {
+      socket.add(ascii.encode(request.toString()));
+      socket.add(_controlFrame(playJson));
+      await socket.flush();
+      yield* parseRelayResponse(socket, endOnIdle: const Duration(seconds: 5));
+    } finally {
+      // Release the camera's single playback slot cleanly before closing.
+      try {
+        socket.add(_controlFrame(jsonEncode({
+          'type': 'request',
+          'seq': seq + 1,
+          'params': {
+            'playback': {
+              'client_id': userId,
+              'channels': [0, 1],
+            },
+            'method': 'stop',
+          },
+        })));
+        await socket.flush().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      socket.destroy();
+    }
+  }
+}
+
+class _RelayIdle extends TapoException {
+  _RelayIdle() : super('Camera stopped sending video');
+}
+
+bool _jsonHasError(String text) {
+  try {
+    final decoded = jsonDecode(text);
+    if (decoded is Map) {
+      if (errorCode(decoded) != 0) return true;
+      final params = decoded['params'];
+      if (params is Map && errorCode(params) != 0) return true;
+      final result = decoded['result'];
+      if (result is Map && errorCode(result) != 0) return true;
+      return false;
+    }
+  } on FormatException {
+    // Fall back to substring check if malformed JSON.
+  }
+  return text.contains('"error_code"') && !text.contains('"error_code":0');
 }
 
 /// Parses the relay's HTTP response: a `multipart/mixed` body whose parts
 /// (boundary `--device-stream-boundary--`) carry MPEG-TS video. Yields the
 /// raw video bytes as they arrive.
-Stream<Uint8List> parseRelayResponse(Stream<Uint8List> source) async* {
-  final reader = _ByteReader(source);
+Stream<Uint8List> parseRelayResponse(
+  Stream<Uint8List> source, {
+  Duration? endOnIdle,
+  Duration readTimeout = const Duration(seconds: 20),
+}) async* {
+  final reader = _ByteReader(source, timeout: readTimeout);
+  var sawMedia = false;
   try {
     final status = await reader.readHttpHeaders();
     if (!status.startsWith('HTTP/1.1 200')) {
       throw TapoException('Video relay refused the connection');
     }
-    while (true) {
-      final line = await reader.readLine();
-      // The wire boundary normally has four leading hyphens; match by
-      // containment like the official client.
-      if (line.isEmpty || !line.contains('--device-stream-boundary--')) continue;
-      final partHeaders = <String, String>{};
+    try {
       while (true) {
-        final h = await reader.readLine();
-        if (h.isEmpty) break;
-        final sep = h.indexOf(':');
-        if (sep > 0) {
-          partHeaders[h.substring(0, sep).trim().toLowerCase()] = h.substring(sep + 1).trim();
+        final line = await reader.readLine();
+        // The wire boundary normally has four leading hyphens; match by
+        // containment like the official client.
+        if (line.isEmpty || !line.contains('--device-stream-boundary--')) continue;
+        final partHeaders = <String, String>{};
+        while (true) {
+          final h = await reader.readLine();
+          if (h.isEmpty) break;
+          final sep = h.indexOf(':');
+          if (sep > 0) {
+            partHeaders[h.substring(0, sep).trim().toLowerCase()] = h.substring(sep + 1).trim();
+          }
         }
-      }
-      if (partHeaders['x-if-encrypt'] == '1') {
-        throw TapoException('This camera sends encrypted video, which is not supported yet');
-      }
-      final length = int.tryParse(partHeaders['content-length'] ?? '0') ?? 0;
-      if (length <= 0) continue;
-      final contentType = (partHeaders['content-type'] ?? '').toLowerCase();
-      if (contentType.contains('application/json')) {
-        if (length > 65536) throw TapoException('Malformed video relay data');
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in reader.readExact(length)) {
-          builder.add(chunk);
+        if (partHeaders['x-if-encrypt'] == '1') {
+          throw TapoException('This camera sends encrypted video, which is not supported yet');
         }
-        continue;
+        final length = int.tryParse(partHeaders['content-length'] ?? '0') ?? 0;
+        if (length <= 0) continue;
+        final contentType = (partHeaders['content-type'] ?? '').toLowerCase();
+        if (contentType.contains('application/json')) {
+          if (length > 65536) throw TapoException('Malformed video relay data');
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in reader.readExact(length)) {
+            builder.add(chunk);
+          }
+          final text = latin1.decode(builder.takeBytes());
+          if (_jsonHasError(text)) {
+            throw TapoException('The camera refused to play this recording');
+          }
+          if (text.contains('playback_done') || text.contains('playfinished')) {
+            return;
+          }
+          continue;
+        }
+        yield* reader.readExact(length);
+        sawMedia = true;
+        if (endOnIdle != null) reader.timeout = endOnIdle;
       }
-      yield* reader.readExact(length);
+    } on _RelayIdle {
+      if (endOnIdle != null && sawMedia) return;
+      rethrow;
     }
   } finally {
     await reader.cancel();
@@ -683,9 +1053,10 @@ Stream<Uint8List> parseRelayResponse(Stream<Uint8List> source) async* {
 
 /// Minimal buffered reader over a socket for HTTP/multipart framing.
 class _ByteReader {
-  _ByteReader(Stream<Uint8List> source) : _it = StreamIterator(source);
+  _ByteReader(Stream<Uint8List> source, {this.timeout = const Duration(seconds: 20)})
+      : _it = StreamIterator(source);
 
-  static const _timeout = Duration(seconds: 20);
+  Duration timeout;
   final StreamIterator<Uint8List> _it;
   Uint8List _buf = Uint8List(0);
   int _pos = 0;
@@ -694,8 +1065,8 @@ class _ByteReader {
 
   Future<void> _fill() async {
     final hasMore = await _it.moveNext().timeout(
-          _timeout,
-          onTimeout: () => throw TapoException('Camera stopped sending video'),
+          timeout,
+          onTimeout: () => throw _RelayIdle(),
         );
     if (!hasMore) throw TapoException('Video relay closed the connection');
     final chunk = _it.current;

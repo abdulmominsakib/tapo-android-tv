@@ -11,6 +11,7 @@ import '../ui/theme.dart';
 import '../ui/tv.dart';
 import 'live_screen.dart';
 import 'multiview_screen.dart';
+import 'recordings_screen.dart';
 import 'settings_screen.dart';
 
 const _digitKeys = [
@@ -241,6 +242,13 @@ class _CamerasPanelState extends State<CamerasPanel> {
           ),
           const SizedBox(height: TopoSpace.md),
           TvTile(
+            title: 'Recordings',
+            subtitle: 'Watch SD card clips',
+            icon: Icons.video_library_rounded,
+            onSelect: () => Navigator.pop(context, 'recordings'),
+          ),
+          const SizedBox(height: TopoSpace.md),
+          TvTile(
             title: privacy == true ? 'Turn privacy mode off' : 'Turn privacy mode on',
             subtitle: privacy == null
                 ? 'Checking the camera…'
@@ -263,6 +271,8 @@ class _CamerasPanelState extends State<CamerasPanel> {
     switch (action) {
       case 'live':
         await openLive(context, index);
+      case 'recordings':
+        await openRecordings(context, camera);
       case 'reconnect':
         _videoKeys[camera.deviceId]?.currentState?.restart();
         await app.refreshCameraState(camera, force: true);
