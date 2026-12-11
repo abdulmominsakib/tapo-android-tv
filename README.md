@@ -68,6 +68,11 @@ remote from the ground up.
 - Pin a **favourite grid** to the top of the home page and open it with one
   press
 
+**SD card recordings**
+- Browse the last 31 days of SD card recordings per camera and play clips
+  through the Tapo cloud with sound
+- Jump ±30 seconds with ◀ / ▶, pause and resume, or switch clips with CH+/CH−
+
 **Camera control**
 - Pan and tilt with the arrow keys; hold an arrow to keep moving
 - Choose how far each press moves the camera (5°, 10° or 20°)
@@ -107,7 +112,7 @@ remote from the ground up.
 | **Cameras** | OK on the favourite grid | Watch the grid |
 | | Hold OK on the favourite grid | Choose another grid or unpin it |
 | | OK on a camera | Watch live |
-| | Hold OK | Quick actions: privacy mode, reconnect |
+| | Hold OK | Quick actions: recordings, privacy mode, reconnect |
 | | 1–9 | Open camera 1 to 9 |
 | **Multi-view** | OK | Watch the grid |
 | | Hold OK | Pin to home, edit, duplicate or delete |
@@ -117,9 +122,13 @@ remote from the ground up.
 | | CH+ / CH− | Next or previous grid |
 | | 1–9 | Open tile 1 to 9 full screen |
 | **Live view** | Arrows (controls hidden) | Pan and tilt; hold to keep moving |
-| | OK | Show controls: privacy, step size, reconnect, guide, previous/next |
+| | OK | Show controls: privacy, step size, recordings, reconnect, guide, previous/next |
 | | CH+ / CH−, ⏮ / ⏭, 1–9 | Switch camera |
 | | ◀ ▶ | Switch camera (cameras without pan and tilt) |
+| **Recordings** | ◀ / ▶ (controls hidden) | Jump back or forward 30 seconds |
+| | OK | Show controls: pause/play, ±30 s, previous/next clip |
+| | CH+ / CH−, ⏮ / ⏭ | Previous or next clip |
+| | Play / Pause | Pause or resume playback |
 
 Remotes without Menu, channel or number keys, like the Google TV remote,
 can do everything with the on-screen buttons.
@@ -237,12 +246,12 @@ Tapo cloud ──HTTPS──▶ TapoCloud (Dart) ──▶ RelayBridge on 127.0.
 
 | Part | File |
 |---|---|
-| Tapo cloud client: signed account API, MFA, camera list, privacy, pan and tilt, CIPC video relay | [`lib/api/tapo_cloud.dart`](lib/api/tapo_cloud.dart) |
-| Local bridge that hands each relay to the player as plain MPEG-TS | [`lib/api/relay_bridge.dart`](lib/api/relay_bridge.dart) |
-| Native player: ExoPlayer (media3) with small buffers and catch-up speed | [`android/.../LivePlayer.kt`](android/app/src/main/kotlin/io/github/topo/topo_tv/LivePlayer.kt) |
+| Tapo cloud client: signed account API, MFA, camera list, privacy, pan and tilt, CIPC live and SD playback relay | [`lib/api/tapo_cloud.dart`](lib/api/tapo_cloud.dart) |
+| Local bridge that hands each live or playback relay to the player as plain MPEG-TS | [`lib/api/relay_bridge.dart`](lib/api/relay_bridge.dart) |
+| Native player: ExoPlayer (media3) with G.711 audio, stall recovery, live catch-up and SD playback | [`android/.../LivePlayer.kt`](android/app/src/main/kotlin/io/github/topo/topo_tv/LivePlayer.kt) |
 | App state, session and settings | [`lib/state/app_state.dart`](lib/state/app_state.dart) |
 | Grid layouts and saved grids | [`lib/state/grids.dart`](lib/state/grids.dart) |
-| Screens: sign-in, cameras, multi-view, live view, settings | [`lib/screens/`](lib/screens) |
+| Screens: sign-in, cameras, multi-view, live view, recordings, settings | [`lib/screens/`](lib/screens) |
 | Remote guide | [`lib/ui/guide.dart`](lib/ui/guide.dart) |
 
 The cloud client is a Dart port of the desktop app's
@@ -254,7 +263,8 @@ Flutter UI.
 ## Privacy and security
 
 - **Your password is never stored.** Only the Tapo session token is saved, in
-  the app's private storage. **Settings → Sign out** removes it.
+  the app's private storage, with Android Auto Backup and device-to-device
+  transfer disabled. **Settings → Sign out** removes it.
 - **TLS checks stay on.** The two TP-Link root certificates that ship with the
   official Tapo app ([`assets/tapo-cloud-roots.pem`](assets/tapo-cloud-roots.pem))
   are added to the system's trusted roots; nothing is bypassed.
@@ -272,7 +282,8 @@ Flutter UI.
   for other models are welcome (model, firmware and what works).
 - Sound plays in the full-screen live view (tested with G.711 on a C211);
   previews and grids stay silent. No two-way talk yet.
-- No recordings, snapshots or motion notifications yet.
+- No snapshots or motion notifications yet; SD card recordings play through the
+  cloud (no download).
 - Cameras that send encrypted video aren't supported yet; the app says so
   when it meets one.
 - Pan and tilt only work on cameras that support it.
