@@ -34,10 +34,19 @@ class RelayBridge {
         '?k=$_key&n=${DateTime.now().microsecondsSinceEpoch}';
   }
 
+  bool _sameKey(String? a) {
+    if (a == null || a.length != _key.length) return false;
+    var diff = 0;
+    for (var i = 0; i < _key.length; i++) {
+      diff |= a.codeUnitAt(i) ^ _key.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
   Future<void> _handle(HttpRequest request) async {
     final response = request.response;
     final segments = request.uri.pathSegments;
-    if (request.uri.queryParameters['k'] != _key ||
+    if (!_sameKey(request.uri.queryParameters['k']) ||
         segments.length != 2 ||
         segments[0] != 'camera' ||
         !segments[1].endsWith('.ts')) {

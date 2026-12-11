@@ -157,14 +157,14 @@ private class LiveVideoView(
             .setLoadControl(loadControl)
             .build()
         if (audio) {
-            // Media usage + audio focus: the TV's volume keys work, and other
-            // apps' sound pauses while watching.
+            // Media usage lets the TV's volume keys control stream volume.
+            // A camera viewer must never pause its video because of audio focus.
             player.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(),
-                true,
+                false,
             )
             player.volume = 1f
         } else {

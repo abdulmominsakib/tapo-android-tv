@@ -26,7 +26,10 @@ import androidx.media3.extractor.ts.TsPayloadReader
  * (0x0F), which some models send, is still handled by ExoPlayer itself.
  */
 @OptIn(UnstableApi::class)
-class TapoTsPayloadReaderFactory(flags: Int) : TsPayloadReader.Factory {
+class TapoTsPayloadReaderFactory(
+    flags: Int,
+    private val sampleRate: Int = 8000,
+) : TsPayloadReader.Factory {
     private val fallback = DefaultTsPayloadReaderFactory(flags)
 
     override fun createInitialPayloadReaders(): SparseArray<TsPayloadReader> =
@@ -34,8 +37,8 @@ class TapoTsPayloadReaderFactory(flags: Int) : TsPayloadReader.Factory {
 
     override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? =
         when (streamType) {
-            STREAM_TYPE_TAPO_PCMA -> PesReader(G711Reader(alaw = true))
-            STREAM_TYPE_TAPO_PCMU -> PesReader(G711Reader(alaw = false))
+            STREAM_TYPE_TAPO_PCMA -> PesReader(G711Reader(alaw = true, sampleRate = sampleRate))
+            STREAM_TYPE_TAPO_PCMU -> PesReader(G711Reader(alaw = false, sampleRate = sampleRate))
             else -> fallback.createPayloadReader(streamType, esInfo)
         }
 
@@ -47,14 +50,20 @@ class TapoTsPayloadReaderFactory(flags: Int) : TsPayloadReader.Factory {
 
 /** One PES packet = one audio sample of 16-bit PCM, timed by the PES timestamp. */
 @OptIn(UnstableApi::class)
-private class G711Reader(private val alaw: Boolean) : ElementaryStreamReader {
+private class G711Reader(
+    private val alaw: Boolean,
+    private val sampleRate: Int,
+) : ElementaryStreamReader {
     private lateinit var output: TrackOutput
     private var timeUs = C.TIME_UNSET
+    private var nextTimeUs = C.TIME_UNSET
     private var size = 0
+    private var pcmData = ByteArray(0)
     private val pcm = ParsableByteArray()
 
     override fun seek() {
         timeUs = C.TIME_UNSET
+        nextTimeUs = C.TIME_UNSET
         size = 0
     }
 
@@ -67,34 +76,39 @@ private class G711Reader(private val alaw: Boolean) : ElementaryStreamReader {
                 .setSampleMimeType(MimeTypes.AUDIO_RAW)
                 .setPcmEncoding(C.ENCODING_PCM_16BIT)
                 .setChannelCount(1)
-                .setSampleRate(8000)
+                .setSampleRate(sampleRate)
                 .build()
         )
     }
 
     override fun packetStarted(pesTimeUs: Long, flags: Int) {
-        timeUs = pesTimeUs
+        timeUs = if (pesTimeUs != C.TIME_UNSET) pesTimeUs else nextTimeUs
         size = 0
     }
 
     override fun consume(data: ParsableByteArray) {
         val n = data.bytesLeft()
         if (n <= 0) return
-        pcm.reset(n * 2)
-        val out = pcm.data
+        val needed = n * 2
+        if (pcmData.size < needed) {
+            pcmData = ByteArray(needed)
+        }
+        pcm.reset(pcmData, needed)
+        val out = pcmData
         val table = if (alaw) ALAW else ULAW
         for (i in 0 until n) {
             val s = table[data.readUnsignedByte()].toInt()
             out[i * 2] = (s and 0xFF).toByte()              // little endian
             out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
         }
-        output.sampleData(pcm, n * 2)
-        size += n * 2
+        output.sampleData(pcm, needed)
+        size += needed
     }
 
     override fun packetFinished(isEndOfInput: Boolean) {
         if (timeUs != C.TIME_UNSET && size > 0) {
             output.sampleMetadata(timeUs, C.BUFFER_FLAG_KEY_FRAME, size, 0, null)
+            nextTimeUs = timeUs + (size / 2L) * 1_000_000L / sampleRate
         }
         size = 0
     }
