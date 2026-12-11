@@ -336,7 +336,10 @@ class _LiveScreenState extends State<LiveScreen> {
                           const steps = [5, 10, 20];
                           app.setPtzStep(steps[(steps.indexOf(app.ptzStep) + 1) % steps.length]);
                         },
-                        onRecordings: () => openRecordings(context, camera),
+                        onRecordings: () {
+                          _hideHud();
+                          openRecordings(context, camera);
+                        },
                         onReconnect: _reconnect,
                         onGuide: () => showRemoteGuide(context, section: GuideSection.live),
                         onHide: _hideHud,
@@ -469,13 +472,13 @@ class _Controls extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           FocusTraversalGroup(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 10,
               children: [
-                if (hasMultiple) ...[
+                if (hasMultiple)
                   TvButton(label: 'Previous', icon: Icons.skip_previous_rounded, onMedia: true, onPressed: onPrev),
-                  const SizedBox(width: 10),
-                ],
                 TvButton(
                   label: privacy ? 'Turn privacy off' : 'Turn privacy on',
                   icon: privacy ? Icons.visibility_off_rounded : Icons.visibility_rounded,
@@ -485,22 +488,15 @@ class _Controls extends StatelessWidget {
                   style: privacy ? TvButtonStyle.primary : TvButtonStyle.secondary,
                   onPressed: onPrivacy,
                 ),
-                const SizedBox(width: 10),
                 if (camera.ptz == true) ...[
                   TvButton(label: 'Step $step°', icon: Icons.straighten_rounded, onMedia: true, onPressed: onStep),
-                  const SizedBox(width: 10),
                   TvButton(label: 'Pan & tilt', icon: Icons.open_with_rounded, onMedia: true, onPressed: onHide),
-                  const SizedBox(width: 10),
                 ],
                 TvButton(label: 'Recordings', icon: Icons.video_library_rounded, onMedia: true, onPressed: onRecordings),
-                const SizedBox(width: 10),
                 TvButton(label: 'Reconnect', icon: Icons.refresh_rounded, onMedia: true, onPressed: onReconnect),
-                const SizedBox(width: 10),
                 TvButton(label: '', icon: Icons.help_outline_rounded, onMedia: true, onPressed: onGuide),
-                if (hasMultiple) ...[
-                  const SizedBox(width: 10),
+                if (hasMultiple)
                   TvButton(label: 'Next', icon: Icons.skip_next_rounded, onMedia: true, onPressed: onNext),
-                ],
               ],
             ),
           ),

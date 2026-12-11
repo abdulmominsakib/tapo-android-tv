@@ -426,6 +426,7 @@ class _RecordingPlayerScreenState extends State<RecordingPlayerScreen> {
   int _posMs = 0;
   int? _session;
   int _sessions = 0;
+  double _aspect = 16 / 9;
   _RecState _state = _RecState.connecting;
   String? _error;
   int _failures = 0;
@@ -538,6 +539,10 @@ class _RecordingPlayerScreenState extends State<RecordingPlayerScreen> {
           _state = _RecState.playing;
           _error = null;
         });
+      case 'size':
+        final w = (event['width'] as num).toDouble();
+        final h = (event['height'] as num).toDouble();
+        if (w > 0 && h > 0 && mounted) setState(() => _aspect = w / h);
       case 'position':
         final ms = (event['ms'] as num?)?.toInt() ?? 0;
         if (ms >= 0) setState(() => _posMs = ms);
@@ -717,13 +722,16 @@ class _RecordingPlayerScreenState extends State<RecordingPlayerScreen> {
             children: [
               if (active)
                 Center(
-                  child: NativeVideo(
-                    key: ValueKey(_session),
-                    url: app.recordingUrl(widget.camera, _streamStart, clip.end),
-                    snapshotPath: null,
-                    onEvent: _onEvent,
-                    audio: true,
-                    mode: 'recording',
+                  child: AspectRatio(
+                    aspectRatio: _aspect,
+                    child: NativeVideo(
+                      key: ValueKey(_session),
+                      url: app.recordingUrl(widget.camera, _streamStart, clip.end),
+                      snapshotPath: null,
+                      onEvent: _onEvent,
+                      audio: true,
+                      mode: 'recording',
+                    ),
                   ),
                 ),
               if (_state != _RecState.playing) _statusOverlay(),
@@ -1053,8 +1061,10 @@ class _RecordingHud extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           FocusTraversalGroup(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 10,
               children: [
                 TvButton(
                   label: 'Previous clip',
@@ -1062,14 +1072,12 @@ class _RecordingHud extends StatelessWidget {
                   onMedia: true,
                   onPressed: hasPrev ? onPrevClip : null,
                 ),
-                const SizedBox(width: 10),
                 TvButton(
                   label: '−30 s',
                   icon: Icons.replay_30_rounded,
                   onMedia: true,
                   onPressed: onBack30,
                 ),
-                const SizedBox(width: 10),
                 TvButton(
                   label: paused ? 'Play' : 'Pause',
                   icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
@@ -1078,14 +1086,12 @@ class _RecordingHud extends StatelessWidget {
                   style: TvButtonStyle.primary,
                   onPressed: onPausePlay,
                 ),
-                const SizedBox(width: 10),
                 TvButton(
                   label: '+30 s',
                   icon: Icons.forward_30_rounded,
                   onMedia: true,
                   onPressed: onForward30,
                 ),
-                const SizedBox(width: 10),
                 TvButton(
                   label: 'Next clip',
                   icon: Icons.skip_next_rounded,
